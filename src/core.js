@@ -1,22 +1,24 @@
 import * as store from './store.js';
-import * as bluesky from './adapters/bluesky.js';
+import * as credentials from './credentials.js';
+import { adapters, platforms } from './platforms.js';
 
-export const adapters = { bluesky };
+export { adapters };
 
-// Credentials come from the environment only (never argv, never the draft file):
-// BROADSIDE_<BRAND>_<PLATFORM>_<KEY>, e.g. BROADSIDE_GROVE_BLUESKY_HANDLE.
-export function creds(brand, platform, env = process.env) {
-  const prefix = `BROADSIDE_${brand}_${platform}_`.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-  const out = {};
-  for (const [k, v] of Object.entries(env)) if (k.startsWith(prefix)) out[k.slice(prefix.length).toLowerCase()] = v;
-  return out;
-}
-
-export async function draft({ text, to, brand }) {
+// With no --to, a draft goes to every platform the brand has connected that Broadside can post to.
+export async function draft({ text, to, brand, env = process.env }) {
   if (!text?.trim()) throw new Error('nothing to post');
   if (!brand) throw new Error('--brand is required');
+  brand = brand.toLowerCase();
+  if (!to?.length) {
+    to = [];
+    for (const p of Object.keys(adapters)) {
+      const c = await credentials.get(brand, p, env);
+      if (platforms[p].fields.every((f) => c[f.key])) to.push(p);
+    }
+    if (!to.length) throw new Error(`${brand} isn't connected anywhere yet; run: broadside setup --brand ${brand}`);
+  }
   const unknown = to.filter((p) => !adapters[p]);
-  if (unknown.length) throw new Error(`unknown platform: ${unknown.join(', ')} (have: ${Object.keys(adapters).join(', ')})`);
+  if (unknown.length) throw new Error(`can't post to ${unknown.join(', ')} yet (can: ${Object.keys(adapters).join(', ')})`);
   const problems = to.map((p) => adapters[p].check?.(text)).filter(Boolean);
   if (problems.length) throw new Error(problems.join('; '));
   return store.save({ id: store.newId(), brand, text, to, status: 'draft', created: new Date().toISOString(), results: {} });
@@ -37,7 +39,7 @@ export async function post(id, { env = process.env, fetch } = {}) {
   for (const p of d.to) {
     if (d.results[p]?.url) continue;
     try {
-      d.results[p] = await adapters[p].post({ text: d.text, creds: creds(d.brand, p, env), fetch });
+      d.results[p] = await adapters[p].post({ text: d.text, creds: await credentials.get(d.brand, p, env), fetch });
     } catch (e) {
       d.results[p] = { error: e.message };
     }
